@@ -1,8 +1,15 @@
 """Tests for analysis.py — evidence digest, structured extraction, heuristics, explain."""
 import csv
+import sys
+import types
 
 import analysis
 import runs
+
+
+def _no_ai_env(monkeypatch):
+    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "FASTIR_LLM_BASE_URL"):
+        monkeypatch.delenv(var, raising=False)
 
 
 class FakeRun:
@@ -22,13 +29,58 @@ def _write_indicators(out_dir, rows):
 
 
 def test_availability_without_key(monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    _no_ai_env(monkeypatch)
     a = analysis.availability({})
     assert a["sdk_installed"] is True       # anthropic is installed in the venv
     assert a["has_key"] is False
     assert a["ai_ready"] is False
     assert a["mode"] == "heuristic"
     assert a["model"] == "claude-opus-4-8"
+    assert a["provider"] == "anthropic"     # auto defaults to anthropic when nothing is set
+
+
+def test_auto_provider_selection(monkeypatch):
+    _no_ai_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    a = analysis.availability({})
+    assert a["provider"] == "openai"
+    assert a["model"] == analysis.DEFAULT_MODELS["openai"]
+    assert a["ai_ready"] is True            # openai SDK is in requirements.txt
+    assert a["mode"] == "openai"
+    # both keys present -> anthropic wins
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    a = analysis.availability({})
+    assert a["provider"] == "anthropic"
+    assert a["mode"] == "claude"
+
+
+def test_auto_local_via_base_url(monkeypatch):
+    _no_ai_env(monkeypatch)
+    monkeypatch.setenv("FASTIR_LLM_BASE_URL", "http://box:8000/v1")
+    a = analysis.availability({})
+    assert a["provider"] == "local"
+    assert a["base_url"] == "http://box:8000/v1"
+    assert a["mode"] == "local"             # local needs no key, only the openai SDK
+    assert a["ai_ready"] is True
+
+
+def test_explicit_provider_overrides_auto(monkeypatch):
+    _no_ai_env(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    a = analysis.availability({"analysis_provider": "local"})
+    assert a["provider"] == "local"
+    assert a["base_url"] == analysis.DEFAULT_LOCAL_BASE_URL
+    a2 = analysis.availability({"analysis_provider": "openai"})
+    assert a2["provider"] == "openai"
+    assert a2["ai_ready"] is False          # no OpenAI key resolves
+    a3 = analysis.availability({"analysis_provider": "openai", "analysis_api_key": "sk-test"})
+    assert a3["ai_ready"] is True
+
+
+def test_model_override(monkeypatch):
+    _no_ai_env(monkeypatch)
+    a = analysis.availability({"analysis_provider": "local", "analysis_model": "qwen2.5"})
+    assert a["model"] == "qwen2.5"
 
 
 def test_extract_structured_roundtrip():
@@ -70,7 +122,8 @@ def test_heuristic_report_and_structured(tmp_path):
     assert any(t["tactic"] == "Execution" for t in structured["techniques"])
 
 
-def test_explain_row_heuristic(tmp_path):
+def test_explain_row_heuristic(tmp_path, monkeypatch):
+    _no_ai_env(monkeypatch)
     out = tmp_path / "out"
     out.mkdir(parents=True)
     run = FakeRun(out)
@@ -83,7 +136,7 @@ def test_explain_row_heuristic(tmp_path):
 
 
 def test_iter_analysis_sse_heuristic_emits_done(tmp_path, monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    _no_ai_env(monkeypatch)
     out = tmp_path / "out"
     _write_indicators(out, [["high", "crypto", "wallet", "2026-01-01T00:00:00+00:00"]])
     chunks = list(analysis.iter_analysis_sse(FakeRun(out), settings={}))
@@ -92,6 +145,74 @@ def test_iter_analysis_sse_heuristic_emits_done(tmp_path, monkeypatch):
     assert "event: delta" in blob
     assert "event: structured" in blob
     assert "event: done" in blob
+
+
+def _fake_openai_module(recorder):
+    """A stand-in openai module whose streamed completion is recorded + canned."""
+    text = ('## Verdict\nbenign — nothing suspicious\n'
+            '<!--ATTACK_JSON {"verdict":"benign","confidence":"low","techniques":[]} -->')
+
+    class _Completions:
+        def create(self, **kwargs):
+            recorder.update(kwargs)
+            delta = types.SimpleNamespace
+            chunks = [delta(choices=[delta(delta=delta(content=text[:15]))]),
+                      delta(choices=[delta(delta=delta(content=text[15:]))]),
+                      delta(choices=[])]  # e.g. a trailing usage chunk
+            if kwargs.get("stream"):
+                return iter(chunks)
+            return delta(choices=[delta(message=delta(content=text))])
+
+    class OpenAI:
+        def __init__(self, api_key=None, base_url=None):
+            recorder["client_api_key"] = api_key
+            recorder["client_base_url"] = base_url
+            self.chat = types.SimpleNamespace(completions=_Completions())
+
+    mod = types.ModuleType("openai")
+    mod.OpenAI = OpenAI
+    return mod
+
+
+def test_iter_analysis_sse_local_provider_streams(tmp_path, monkeypatch):
+    _no_ai_env(monkeypatch)
+    monkeypatch.setenv("FASTIR_LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    recorder = {}
+    monkeypatch.setitem(sys.modules, "openai", _fake_openai_module(recorder))
+
+    out = tmp_path / "out"
+    _write_indicators(out, [["high", "crypto", "wallet", "2026-01-01T00:00:00+00:00"]])
+    chunks = list(analysis.iter_analysis_sse(FakeRun(out), settings={}))
+    blob = "".join(chunks)
+
+    assert '"mode": "local"' in blob        # meta event
+    assert "event: delta" in blob
+    assert '"verdict": "benign"' in blob    # structured event extracted from the stream
+    assert "event: done" in blob
+    # the OpenAI-compatible call got the right shape, with no Anthropic params leaking
+    assert recorder["client_base_url"] == "http://127.0.0.1:11434/v1"
+    assert recorder["client_api_key"] == "ollama"   # placeholder when no key is set
+    assert recorder["model"] == analysis.DEFAULT_MODELS["local"]
+    assert recorder["stream"] is True
+    assert "thinking" not in recorder
+    assert "output_config" not in recorder
+
+
+def test_explain_row_openai_path(tmp_path, monkeypatch):
+    _no_ai_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    recorder = {}
+    monkeypatch.setitem(sys.modules, "openai", _fake_openai_module(recorder))
+
+    out = tmp_path / "out"
+    out.mkdir(parents=True)
+    res = analysis.explain_row(FakeRun(out), "muicache.csv",
+                               ["executable"], [r"C:\a.exe"], settings={})
+    assert res["mode"] == "openai"
+    assert "Verdict" in res["explanation"]
+    assert recorder["client_api_key"] == "sk-test"
+    assert recorder["client_base_url"] is None      # hosted OpenAI, no override
+    assert "thinking" not in recorder
 
 
 def test_artifact_stem():

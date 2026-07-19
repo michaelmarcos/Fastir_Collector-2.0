@@ -34,7 +34,14 @@ app.add_middleware(
 )
 
 # Runtime-tunable collector settings (overridable from the UI Settings panel).
-SETTINGS: dict = {"collector_override": None, "interpreter_override": None, "analysis_api_key": None}
+SETTINGS: dict = {
+    "collector_override": None,
+    "interpreter_override": None,
+    "analysis_provider": None,   # None = auto | "anthropic" | "openai" | "local"
+    "analysis_api_key": None,
+    "analysis_base_url": None,   # OpenAI-compatible endpoint for "local"
+    "analysis_model": None,      # override the provider's default model
+}
 
 
 def current_status() -> collector.CollectorStatus:
@@ -56,7 +63,10 @@ class StartRequest(BaseModel):
 class SettingsRequest(BaseModel):
     collector_override: str | None = None
     interpreter_override: list[str] | None = None
+    analysis_provider: str | None = None
     analysis_api_key: str | None = None
+    analysis_base_url: str | None = None
+    analysis_model: str | None = None
 
 
 # --- meta / settings ---------------------------------------------------------
@@ -84,6 +94,17 @@ def update_settings(req: SettingsRequest):
     SETTINGS["interpreter_override"] = req.interpreter_override or None
     if req.analysis_api_key is not None:
         SETTINGS["analysis_api_key"] = req.analysis_api_key or None
+    # Omitted analysis fields keep their current value; "" (and "auto" for the
+    # provider) reset back to the default.
+    if req.analysis_provider is not None:
+        provider = req.analysis_provider.strip().lower()
+        if provider and provider != "auto" and provider not in analysis.PROVIDERS:
+            raise HTTPException(status_code=400, detail=f"Unknown provider: {provider!r}")
+        SETTINGS["analysis_provider"] = provider if provider in analysis.PROVIDERS else None
+    if req.analysis_base_url is not None:
+        SETTINGS["analysis_base_url"] = req.analysis_base_url.strip() or None
+    if req.analysis_model is not None:
+        SETTINGS["analysis_model"] = req.analysis_model.strip() or None
     return {"status": current_status().to_dict(), "analysis": analysis.availability(SETTINGS)}
 
 

@@ -50,12 +50,20 @@ export interface AttackAssessment {
   techniques: AttackTechnique[];
 }
 
+export type Provider = "anthropic" | "openai" | "local";
+
 export interface AnalysisInfo {
   sdk_installed: boolean;
   has_key: boolean;
   ai_ready: boolean;
   model: string;
   mode: string;
+  provider: Provider;
+  base_url: string | null;
+  provider_setting: string | null;
+  base_url_setting: string | null;
+  model_setting: string | null;
+  providers: Record<Provider, { sdk_installed: boolean; has_key: boolean }>;
 }
 
 export interface Meta {

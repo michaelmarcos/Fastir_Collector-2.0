@@ -86,8 +86,10 @@ extracted; **ShimCache** is parsed from its binary registry blob.
 
 After any run, press **⌬ Analyze (AI)** to have the app reason over the collected
 evidence and propose a likely attack chain. It digests the artifacts (indicators +
-sampled rows), sends them to **Claude (`claude-opus-4-8`, adaptive thinking)** via the
-official Anthropic SDK, and **streams** a structured analyst report back into the panel:
+sampled rows), sends them to your configured AI provider — **Anthropic Claude**
+(`claude-opus-4-8`, adaptive thinking — the default), an **OpenAI** model, or a
+**local LLM** via any OpenAI-compatible server (Ollama, LM Studio, vLLM…) — and
+**streams** a structured analyst report back into the panel:
 
 - **Verdict** (benign / suspicious / likely-malicious + confidence)
 - **Attack-chain hypothesis** (evidence-linked narrative)
@@ -105,15 +107,20 @@ plots the detected techniques as an ATT&CK-Navigator-style layer — one column 
 (kill-chain order), technique cells colored by confidence (high/medium/low).
 
 **Explain this row.** In the artifact browser, **click any CSV row** to ask the AI what
-that specific entry means forensically and whether it's notable. Uses Claude when a key is
-set (`POST /api/collections/{id}/explain`); otherwise falls back to a built-in description
-of the artifact type plus the row's fields.
+that specific entry means forensically and whether it's notable. Uses the configured AI
+provider (`POST /api/collections/{id}/explain`); otherwise falls back to a built-in
+description of the artifact type plus the row's fields.
 
-Set an API key in **⚙ Settings** (or the `ANTHROPIC_API_KEY` env var). With **no key**,
-the panel falls back to a deterministic **heuristic triage** (severity-grouped indicators
-with a rule-based ATT&CK mapping) so the feature still works offline. The prompt instructs
-the model to produce **hypotheses, not conclusions**, and tie every claim to evidence;
-detected API keys are redacted before they ever leave the host.
+**Choosing a provider.** In **⚙ Settings**, pick a provider (or leave it on *Auto*:
+Anthropic if a key resolves, else OpenAI, else a local base URL) and enter an API key.
+Environment variables also work: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or
+`FASTIR_LLM_BASE_URL` for a local OpenAI-compatible endpoint (defaults to Ollama's
+`http://localhost:11434/v1`; no key needed — set the model to one you've pulled, e.g.
+`llama3.1`). With **no provider configured**, the panel falls back to a deterministic
+**heuristic triage** (severity-grouped indicators with a rule-based ATT&CK mapping) so
+the feature still works offline. The prompt instructs the model to produce
+**hypotheses, not conclusions**, and tie every claim to evidence; detected API keys
+are redacted before they ever leave the host.
 
 ## Quick start
 
@@ -177,7 +184,7 @@ backend auto-serves `frontend/dist`.
 
 Backend tests are pytest-based and run fully offline — they drive the bundled demo stub
 and exercise the parsers/heuristics with synthetic inputs, so no real Windows host, admin,
-Python 2, or Anthropic API key is required.
+Python 2, or AI API key is required.
 
 ```powershell
 cd backend

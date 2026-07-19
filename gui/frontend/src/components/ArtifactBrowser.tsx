@@ -133,7 +133,7 @@ export function ArtifactBrowser({
                       </span>
                       {explain.mode && explain.mode !== "error" && (
                         <span className="font-mono text-[10px] text-slate-600">
-                          ({explain.mode === "claude" ? "AI" : "heuristic"})
+                          ({explain.mode === "heuristic" ? "heuristic" : "AI"})
                         </span>
                       )}
                       <button

@@ -47,7 +47,7 @@ Nothing about the original forensic logic was changed; 2.0 only **adds** around 
 | **Modern artefacts** | 14 post-2015 artefact collectors (see the coverage tables below), including the newest of all: Windows 11 Recall, local AI/LLM tooling, and crypto wallets. |
 | **Deep parsing** | Artefacts are parsed to their contents, not just enumerated: Jump List `DestList` (OLE2) **and** individual `LNK` targets (MS-SHLLINK), Windows Timeline & Recall SQLite with OCR text, and the ShimCache binary blob. |
 | **Triage indicators** | Every modern run writes a severity-ranked `_indicators` file flagging suspicious findings (execution from temp/appdata, encoded PowerShell, Defender exclusions, leaked API keys, crypto wallets, Recall snapshots). |
-| **AI engine** | "Analyze (AI)" streams an attack-chain hypothesis from **Claude** (`claude-opus-4-8`) — verdict, **MITRE ATT&CK mapping**, timeline, and next steps — plus an ATT&CK-Navigator-style matrix and per-row "explain this". Deterministic heuristic fallback when no API key is set. |
+| **AI engine** | "Analyze (AI)" streams an attack-chain hypothesis from **Claude** (`claude-opus-4-8`), an **OpenAI** model, or a **local LLM** (Ollama / LM Studio / vLLM, via any OpenAI-compatible endpoint) — verdict, **MITRE ATT&CK mapping**, timeline, and next steps — plus an ATT&CK-Navigator-style matrix and per-row "explain this". Deterministic heuristic fallback when no provider is configured. |
 | **Artifact browser** | In-app CSV/JSON preview with parsed tables, download, and click-a-row-to-explain. |
 | **Run history** | Persisted across restarts; every run's command, log, and artefacts are kept under `gui/backend/_runs/`. |
 | **Tested** | 48 automated backend tests (parsers, heuristics, run lifecycle, end-to-end API) + a frontend type-check/build gate. |
@@ -115,8 +115,9 @@ admin**. Artefacts marked 🛡 read protected/SYSTEM data and benefit from eleva
 ## The AI engine
 
 Press **⌬ Analyze (AI)** on any completed run. The console digests the artefacts (triage indicators + sampled rows)
-and streams a structured analyst report from **Claude** (`claude-opus-4-8`, adaptive thinking) via the official
-Anthropic SDK:
+and streams a structured analyst report from your chosen provider — **Claude** (`claude-opus-4-8`, adaptive thinking,
+the default), an **OpenAI** model, or a **local LLM** served by any OpenAI-compatible endpoint (Ollama, LM Studio,
+vLLM…):
 
 - **Verdict** — benign / suspicious / likely-malicious, with confidence
 - **Attack-chain hypothesis** — an evidence-linked narrative
@@ -126,9 +127,11 @@ Anthropic SDK:
 
 In the artifact browser, **click any CSV row** to have the AI explain that specific entry forensically.
 
-The prompt enforces **hypotheses, not conclusions**, tied to evidence. The API key comes from `ANTHROPIC_API_KEY` or
-the in-app Settings panel and is never logged; detected keys in artefacts are redacted before they ever leave the
-host. With no key configured, every AI feature falls back to a deterministic heuristic so the tool still works offline.
+The prompt enforces **hypotheses, not conclusions**, tied to evidence. Configure the provider in the in-app Settings
+panel or via environment variables — `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `FASTIR_LLM_BASE_URL` for a local
+OpenAI-compatible server (Ollama's `http://localhost:11434/v1` is the default; no API key needed for local). Keys are
+never logged; detected keys in artefacts are redacted before they ever leave the host. With no provider configured,
+every AI feature falls back to a deterministic heuristic so the tool still works offline.
 
 ---
 

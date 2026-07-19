@@ -29,12 +29,22 @@ export const api = {
   updateSettings: (
     collector_override: string | null,
     interpreter_override: string[] | null,
-    analysis_api_key?: string | null
+    analysis_api_key?: string | null,
+    analysis_provider?: string | null,
+    analysis_base_url?: string | null,
+    analysis_model?: string | null
   ) =>
     fetch("/api/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ collector_override, interpreter_override, analysis_api_key }),
+      body: JSON.stringify({
+        collector_override,
+        interpreter_override,
+        analysis_api_key,
+        analysis_provider,
+        analysis_base_url,
+        analysis_model,
+      }),
     }).then((r) => j<{ status: CollectorStatus; analysis: AnalysisInfo }>(r)),
 
   previewCommand: (opts: StartOptions) =>

@@ -1,15 +1,21 @@
 """
 analysis.py - the AI engine.
 
-Takes the artifacts a run produced, digests them into evidence, and asks Claude
+Takes the artifacts a run produced, digests them into evidence, and asks an LLM
 to reason about a likely attack chain: a hypothesis narrative, a MITRE ATT&CK
 mapping, a rough timeline, confidence, and recommended next steps.
 
 Design notes:
-  * Uses the official Anthropic SDK with claude-opus-4-8 + adaptive thinking,
-    streamed so the UI fills in live and we never hit a request timeout.
-  * The API key comes from ANTHROPIC_API_KEY (or an override set in the GUI's
-    Settings) - never hard-coded, never logged.
+  * Three providers, resolved by resolve_provider():
+      - "anthropic": the official Anthropic SDK with claude-opus-4-8 + adaptive
+        thinking (the preferred default when a key is present).
+      - "openai": OpenAI's hosted models via the openai SDK.
+      - "local": any OpenAI-compatible local server (Ollama, LM Studio, vLLM…)
+        via the same openai SDK pointed at a base URL. No API key required.
+    All calls stream so the UI fills in live and we never hit a request timeout.
+  * API keys come from ANTHROPIC_API_KEY / OPENAI_API_KEY (or overrides set in
+    the GUI's Settings) - never hard-coded, never logged. The local base URL
+    comes from Settings or FASTIR_LLM_BASE_URL.
   * If no key / SDK is available, it falls back to a deterministic, rule-based
     triage so the feature still produces something useful offline. That output
     is clearly labelled as heuristic, not AI.
@@ -24,7 +30,10 @@ import json
 import os
 from pathlib import Path
 
-MODEL = "claude-opus-4-8"
+MODEL = "claude-opus-4-8"  # anthropic default; kept as a module constant for compat
+PROVIDERS = ("anthropic", "openai", "local")
+DEFAULT_MODELS = {"anthropic": MODEL, "openai": "gpt-4o", "local": "llama3.1"}
+DEFAULT_LOCAL_BASE_URL = "http://localhost:11434/v1"  # Ollama
 MAX_EVIDENCE_CHARS = 45_000
 MAX_ROWS_PER_ARTIFACT = 25
 
@@ -138,28 +147,90 @@ def gather_evidence(run) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# availability + key resolution
+# provider resolution + availability
 # --------------------------------------------------------------------------- #
 
-def _api_key(settings: dict | None) -> str | None:
-    if settings and settings.get("analysis_api_key"):
-        return settings["analysis_api_key"]
-    return os.environ.get("ANTHROPIC_API_KEY")
+def _setting(settings: dict | None, key: str) -> str | None:
+    if settings and settings.get(key):
+        return settings[key]
+    return None
+
+
+def _sdk_installed(provider: str) -> bool:
+    module = "anthropic" if provider == "anthropic" else "openai"
+    try:
+        __import__(module)
+        return True
+    except Exception:
+        return False
+
+
+def resolve_provider(settings: dict | None) -> dict:
+    """Pick the AI provider and its credentials/model.
+
+    Order: explicit `analysis_provider` setting wins; otherwise auto — anthropic
+    if a key resolves, else openai if a key resolves, else local if a base URL
+    is configured. A GUI-entered key applies to the selected provider (and to
+    anthropic in auto mode, matching the pre-provider behaviour).
+    """
+    gui_key = _setting(settings, "analysis_api_key")
+    base_url = _setting(settings, "analysis_base_url") or os.environ.get("FASTIR_LLM_BASE_URL")
+    anthropic_key = gui_key or os.environ.get("ANTHROPIC_API_KEY")
+    openai_key = gui_key or os.environ.get("OPENAI_API_KEY")
+
+    provider = _setting(settings, "analysis_provider")
+    if provider not in PROVIDERS:
+        provider = None  # "auto", unset, or junk
+    if provider is None:
+        if anthropic_key:
+            provider = "anthropic"
+        elif os.environ.get("OPENAI_API_KEY"):
+            provider = "openai"
+        elif base_url:
+            provider = "local"
+        else:
+            provider = "anthropic"  # nothing configured; availability() → heuristic
+
+    sdk = _sdk_installed(provider)
+    model = _setting(settings, "analysis_model") or DEFAULT_MODELS[provider]
+    if provider == "anthropic":
+        api_key, base_url, ready = anthropic_key, None, sdk and bool(anthropic_key)
+    elif provider == "openai":
+        api_key, base_url, ready = openai_key, None, sdk and bool(openai_key)
+    else:  # local: key optional (Ollama ignores it), base URL defaults to Ollama
+        api_key = gui_key
+        base_url = base_url or DEFAULT_LOCAL_BASE_URL
+        ready = sdk
+    return {"provider": provider, "model": model, "base_url": base_url,
+            "api_key": api_key, "sdk_installed": sdk, "ready": ready}
+
+
+_MODE_BY_PROVIDER = {"anthropic": "claude", "openai": "openai", "local": "local"}
 
 
 def availability(settings: dict | None = None) -> dict:
-    try:
-        import anthropic  # noqa: F401
-        sdk = True
-    except Exception:
-        sdk = False
-    key = _api_key(settings)
+    cfg = resolve_provider(settings)
+    gui_key = _setting(settings, "analysis_api_key")
     return {
-        "sdk_installed": sdk,
-        "has_key": bool(key),
-        "ai_ready": sdk and bool(key),
-        "model": MODEL,
-        "mode": "claude" if (sdk and key) else "heuristic",
+        "sdk_installed": cfg["sdk_installed"],
+        "has_key": bool(cfg["api_key"]),
+        "ai_ready": cfg["ready"],
+        "model": cfg["model"],
+        "mode": _MODE_BY_PROVIDER[cfg["provider"]] if cfg["ready"] else "heuristic",
+        "provider": cfg["provider"],
+        "base_url": cfg["base_url"],
+        # Echo the explicit overrides (None = auto/default) so the settings UI
+        # can distinguish a user choice from a resolved default.
+        "provider_setting": _setting(settings, "analysis_provider"),
+        "base_url_setting": _setting(settings, "analysis_base_url"),
+        "model_setting": _setting(settings, "analysis_model"),
+        "providers": {
+            "anthropic": {"sdk_installed": _sdk_installed("anthropic"),
+                          "has_key": bool(gui_key or os.environ.get("ANTHROPIC_API_KEY"))},
+            "openai": {"sdk_installed": _sdk_installed("openai"),
+                       "has_key": bool(gui_key or os.environ.get("OPENAI_API_KEY"))},
+            "local": {"sdk_installed": _sdk_installed("local"), "has_key": True},
+        },
     }
 
 
@@ -167,21 +238,46 @@ def availability(settings: dict | None = None) -> dict:
 # the AI call (streamed) + heuristic fallback
 # --------------------------------------------------------------------------- #
 
-def _stream_claude(evidence: str, key: str):
+_ANALYSIS_USER_PREAMBLE = ("Analyse the following forensic evidence from one Windows host and produce "
+                           "the attack-chain assessment per your instructions.\n\n")
+
+
+def _stream_claude(evidence: str, cfg: dict):
     import anthropic
-    client = anthropic.Anthropic(api_key=key)
-    user = ("Analyse the following forensic evidence from one Windows host and produce the "
-            "attack-chain assessment per your instructions.\n\n" + evidence)
+    client = anthropic.Anthropic(api_key=cfg["api_key"])
     with client.messages.stream(
-        model=MODEL,
+        model=cfg["model"],
         max_tokens=4096,
         thinking={"type": "adaptive"},
         output_config={"effort": "high"},
         system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": user}],
+        messages=[{"role": "user", "content": _ANALYSIS_USER_PREAMBLE + evidence}],
     ) as stream:
         for text in stream.text_stream:
             yield text
+
+
+def _stream_openai(evidence: str, cfg: dict):
+    """OpenAI and OpenAI-compatible local servers (Ollama, LM Studio, vLLM…)."""
+    from openai import OpenAI
+    client = OpenAI(api_key=cfg["api_key"] or "ollama", base_url=cfg["base_url"])
+    stream = client.chat.completions.create(
+        model=cfg["model"],
+        max_completion_tokens=4096,
+        temperature=0.2,
+        stream=True,
+        messages=[{"role": "system", "content": SYSTEM_PROMPT},
+                  {"role": "user", "content": _ANALYSIS_USER_PREAMBLE + evidence}],
+    )
+    for chunk in stream:
+        if chunk.choices and chunk.choices[0].delta.content:
+            yield chunk.choices[0].delta.content
+
+
+def _stream_ai(evidence: str, cfg: dict):
+    if cfg["provider"] == "anthropic":
+        return _stream_claude(evidence, cfg)
+    return _stream_openai(evidence, cfg)
 
 
 # Lightweight ATT&CK heuristics for the offline fallback.
@@ -213,8 +309,9 @@ def _heuristic_report(run, evidence: str) -> str:
     med = [i for i in indicators if i.get("severity") == "medium"]
     arts = {i.get("artifact", "?") for i in indicators}
 
-    lines = ["> **Heuristic triage** — no AI key configured, so this is a deterministic "
-             "rule-based summary, not an AI hypothesis. Set `ANTHROPIC_API_KEY` for full analysis.\n"]
+    lines = ["> **Heuristic triage** — no AI provider configured, so this is a deterministic "
+             "rule-based summary, not an AI hypothesis. Configure an Anthropic/OpenAI API key "
+             "or a local LLM in Settings for full analysis.\n"]
     verdict = "likely-malicious" if len(high) >= 5 else "suspicious" if (high or med) else "benign"
     conf = "low"
     lines.append("## Verdict")
@@ -259,7 +356,8 @@ def _heuristic_report(run, evidence: str) -> str:
     lines.append("2. Acquire full artifacts (RAM, Amcache, SRUM) for offline analysis.")
     lines.append("3. Correlate timestamps across execution artifacts (BAM/ShimCache/Prefetch).")
     lines.append("4. If credential or wallet exposure was flagged, rotate secrets and isolate the host.")
-    lines.append("5. Configure an `ANTHROPIC_API_KEY` and re-run AI analysis for a richer hypothesis.")
+    lines.append("5. Configure an AI provider (Anthropic/OpenAI key or a local LLM) and re-run "
+                 "AI analysis for a richer hypothesis.")
     return "\n".join(lines)
 
 
@@ -330,32 +428,46 @@ def explain_row(run, rel: str, header: list[str], row: list[str], settings: dict
     pairs = "\n".join(f"- {h}: {v}" for h, v in zip(header, row))
 
     if avail["ai_ready"]:
+        cfg = resolve_provider(settings)
         try:
-            import anthropic
-            client = anthropic.Anthropic(api_key=_api_key(settings))
             user = (f"Artifact: {rel}\nWhat this artifact is: {desc}\n\n"
                     f"The selected row:\n{pairs}\n\nExplain this row for the responder.")
-            msg = client.messages.create(
-                model=MODEL,
-                max_tokens=500,
-                thinking={"type": "adaptive"},
-                output_config={"effort": "low"},
-                system=_EXPLAIN_SYSTEM,
-                messages=[{"role": "user", "content": user}],
-            )
-            text = "".join(b.text for b in msg.content if b.type == "text").strip()
-            return {"explanation": text, "mode": "claude"}
+            if cfg["provider"] == "anthropic":
+                import anthropic
+                client = anthropic.Anthropic(api_key=cfg["api_key"])
+                msg = client.messages.create(
+                    model=cfg["model"],
+                    max_tokens=500,
+                    thinking={"type": "adaptive"},
+                    output_config={"effort": "low"},
+                    system=_EXPLAIN_SYSTEM,
+                    messages=[{"role": "user", "content": user}],
+                )
+                text = "".join(b.text for b in msg.content if b.type == "text").strip()
+            else:
+                from openai import OpenAI
+                client = OpenAI(api_key=cfg["api_key"] or "ollama", base_url=cfg["base_url"])
+                msg = client.chat.completions.create(
+                    model=cfg["model"],
+                    max_completion_tokens=500,
+                    temperature=0.2,
+                    messages=[{"role": "system", "content": _EXPLAIN_SYSTEM},
+                              {"role": "user", "content": user}],
+                )
+                text = (msg.choices[0].message.content or "").strip()
+            return {"explanation": text, "mode": avail["mode"]}
         except Exception as exc:
             return {"explanation": f"{desc}\n\nSelected row:\n{pairs}\n\n(AI explanation unavailable: {exc})",
                     "mode": "heuristic"}
 
-    return {"explanation": f"{desc}\n\nSelected row:\n{pairs}\n\nSet an Anthropic API key in Settings "
-                           f"for an AI explanation of what this specific entry implies.",
+    return {"explanation": f"{desc}\n\nSelected row:\n{pairs}\n\nConfigure an AI provider in Settings "
+                           f"(Anthropic/OpenAI key or a local LLM) for an AI explanation of what this "
+                           f"specific entry implies.",
             "mode": "heuristic"}
 
 
 def iter_analysis_sse(run, settings: dict | None = None):
-    """Yield SSE-formatted chunks of the analysis (Claude if available, else heuristic)."""
+    """Yield SSE-formatted chunks of the analysis (AI if a provider is ready, else heuristic)."""
     avail = availability(settings)
     yield f"event: meta\ndata: {json.dumps(avail)}\n\n"
     mode = avail["mode"]
@@ -366,7 +478,7 @@ def iter_analysis_sse(run, settings: dict | None = None):
         if avail["ai_ready"]:
             try:
                 full = ""
-                for text in _stream_claude(evidence, _api_key(settings)):
+                for text in _stream_ai(evidence, resolve_provider(settings)):
                     streamed = True
                     full += text
                     yield f"event: delta\ndata: {json.dumps(text)}\n\n"

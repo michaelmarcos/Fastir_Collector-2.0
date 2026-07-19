@@ -21,7 +21,10 @@ export function SettingsModal({
 }) {
   const [collector, setCollector] = useState(status.collector_path);
   const [interpreter, setInterpreter] = useState(status.interpreter?.join(" ") ?? "");
+  const [provider, setProvider] = useState(analysis.provider_setting ?? "auto");
   const [apiKey, setApiKey] = useState("");
+  const [baseUrl, setBaseUrl] = useState(analysis.base_url_setting ?? "");
+  const [model, setModel] = useState(analysis.model_setting ?? "");
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -30,7 +33,14 @@ export function SettingsModal({
     setErr(null);
     try {
       const interp = interpreter.trim() ? interpreter.trim().split(/\s+/) : null;
-      const res = await api.updateSettings(collector.trim() || null, interp, apiKey.trim() || null);
+      const res = await api.updateSettings(
+        collector.trim() || null,
+        interp,
+        apiKey.trim() || null,
+        provider,
+        baseUrl.trim(),
+        model.trim()
+      );
       onUpdated(res.status);
       onAnalysisUpdated(res.analysis);
       onClose();
@@ -109,24 +119,76 @@ export function SettingsModal({
                 </div>
               </div>
 
-              <div className="border-t border-ink-600/60 pt-4">
-                <Field label="Anthropic API key (AI analysis)">
+              <div className="border-t border-ink-600/60 pt-4 space-y-4">
+                <Field label="AI provider (analysis)">
+                  <select
+                    value={provider}
+                    onChange={(e) => setProvider(e.target.value)}
+                    className="w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 py-2 font-mono text-xs text-slate-200 outline-none focus:border-acid/50"
+                  >
+                    <option value="auto">Auto (Anthropic → OpenAI → local)</option>
+                    <option value="anthropic">Anthropic (Claude)</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="local">Local LLM (Ollama / LM Studio / vLLM)</option>
+                  </select>
+                </Field>
+
+                <Field
+                  label={
+                    provider === "openai"
+                      ? "OpenAI API key"
+                      : provider === "local"
+                      ? "API key (optional for local servers)"
+                      : "API key (Anthropic, or OpenAI when selected)"
+                  }
+                >
                   <input
                     type="password"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
-                    placeholder={analysis.has_key ? "•••••• (key already set — leave blank to keep)" : "sk-ant-…"}
+                    placeholder={
+                      analysis.has_key
+                        ? "•••••• (key already set — leave blank to keep)"
+                        : provider === "openai"
+                        ? "sk-…"
+                        : provider === "local"
+                        ? "usually not needed"
+                        : "sk-ant-…"
+                    }
                     className="w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 py-2 font-mono text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-acid/50"
                   />
                 </Field>
+
+                {provider === "local" && (
+                  <Field label="Base URL (OpenAI-compatible endpoint)">
+                    <input
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      placeholder="http://localhost:11434/v1 (Ollama default)"
+                      className="w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 py-2 font-mono text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-acid/50"
+                    />
+                  </Field>
+                )}
+
+                {(provider === "openai" || provider === "local") && (
+                  <Field label="Model">
+                    <input
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      placeholder={provider === "local" ? "llama3.1 (must be pulled/loaded)" : "gpt-4o (default)"}
+                      className="w-full rounded-lg border border-ink-600 bg-ink-900/60 px-3 py-2 font-mono text-xs text-slate-200 outline-none placeholder:text-slate-600 focus:border-acid/50"
+                    />
+                  </Field>
+                )}
+
                 <p className="mt-1 flex items-center gap-2 font-mono text-[11px] text-slate-500">
                   <Dot tone={analysis.ai_ready ? "ok" : "warn"} />
                   {analysis.ai_ready
-                    ? `AI analysis ready — ${analysis.model}`
+                    ? `AI analysis ready — ${analysis.provider} / ${analysis.model}`
                     : analysis.sdk_installed
-                    ? "No API key — AI analysis falls back to heuristic triage"
-                    : "anthropic SDK not installed"}
-                  . Or set the ANTHROPIC_API_KEY environment variable.
+                    ? "No AI provider configured — analysis falls back to heuristic triage"
+                    : `${analysis.provider === "anthropic" ? "anthropic" : "openai"} SDK not installed`}
+                  . Env vars also work: ANTHROPIC_API_KEY, OPENAI_API_KEY, FASTIR_LLM_BASE_URL.
                 </p>
               </div>
 

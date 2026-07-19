@@ -125,3 +125,35 @@ def test_analysis_info(client):
 
 def test_healthz(client):
     assert client.get("/healthz").json() == {"ok": True}
+
+
+def test_settings_provider_roundtrip(client):
+    r = client.post("/api/settings", json={
+        "analysis_provider": "local",
+        "analysis_base_url": "http://127.0.0.1:1234/v1",
+        "analysis_model": "qwen2.5",
+    })
+    assert r.status_code == 200
+    a = r.json()["analysis"]
+    assert a["provider"] == "local"
+    assert a["base_url"] == "http://127.0.0.1:1234/v1"
+    assert a["model"] == "qwen2.5"
+
+    # an old-style payload that omits the new fields must not clobber them
+    r2 = client.post("/api/settings", json={"collector_override": None, "interpreter_override": None})
+    a2 = r2.json()["analysis"]
+    assert a2["provider"] == "local"
+    assert a2["model"] == "qwen2.5"
+
+    # "auto" / "" reset the overrides back to defaults
+    r3 = client.post("/api/settings", json={
+        "analysis_provider": "auto", "analysis_base_url": "", "analysis_model": ""})
+    a3 = r3.json()["analysis"]
+    assert a3["provider_setting"] is None
+    assert a3["base_url_setting"] is None
+    assert a3["model_setting"] is None
+
+
+def test_settings_rejects_unknown_provider(client):
+    r = client.post("/api/settings", json={"analysis_provider": "bard"})
+    assert r.status_code == 400

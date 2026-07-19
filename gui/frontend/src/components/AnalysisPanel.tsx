@@ -189,7 +189,7 @@ export function AnalysisPanel({
                 {state === "thinking" && !markdown && (
                 <div className="flex items-center gap-2 font-mono text-xs text-slate-500">
                   <span className="inline-block h-3 w-2 animate-blink bg-acid" />
-                  {meta?.ai_ready ? "Claude is reasoning over the evidence…" : "Generating triage…"}
+                  {meta?.ai_ready ? `${meta.model} is reasoning over the evidence…` : "Generating triage…"}
                 </div>
               )}
               {errorMsg && (
@@ -204,7 +204,7 @@ export function AnalysisPanel({
 
             {!meta?.ai_ready && state === "done" && (
               <div className="border-t border-ink-600 px-6 py-2.5 font-mono text-[11px] text-amber">
-                Heuristic mode — set an Anthropic API key in ⚙ Settings for a full AI hypothesis.
+                Heuristic mode — configure an AI provider (Anthropic/OpenAI key or a local LLM) in ⚙ Settings for a full AI hypothesis.
               </div>
             )}
           </motion.div>

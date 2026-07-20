@@ -122,6 +122,42 @@ the feature still works offline. The prompt instructs the model to produce
 **hypotheses, not conclusions**, and tie every claim to evidence; detected API keys
 are redacted before they ever leave the host.
 
+### Using a local LLM (zero egress)
+
+For engagements where evidence must never reach a third-party API, run the model
+inside your own environment — on the analyst workstation or a lab box, **never on the
+host under investigation**.
+
+1. **Install a server.** [Ollama](https://ollama.com) (CLI) or LM Studio (GUI); both
+   expose an OpenAI-compatible API. vLLM works too for a shared GPU server.
+2. **Pull a model.** `ollama pull llama3.1` matches the default. If the hardware
+   allows, prefer something larger (e.g. `qwen2.5:14b`, `llama3.3`) — attack-chain
+   reasoning improves sharply with model size. The model name entered in Settings must
+   match the pulled tag exactly.
+3. **Raise the context window — do not skip this.** Ollama's default context is small
+   and it **silently truncates** anything longer, while the evidence digest can reach
+   ~11k tokens; a truncated prompt produces a confident report based on partial
+   evidence with no error shown. Start the server with
+   `OLLAMA_CONTEXT_LENGTH=16384 ollama serve`, or bake it in with a Modelfile
+   (`PARAMETER num_ctx 16384`). In LM Studio, raise the context length in the model's
+   load settings.
+4. **Point the console at it.** ⚙ Settings → provider **Local LLM**. The base URL
+   defaults to Ollama's `http://localhost:11434/v1`; LM Studio's default is
+   `http://localhost:1234/v1`; for a remote lab box use `http://<ip>:11434/v1` (start
+   Ollama with `OLLAMA_HOST=0.0.0.0` so it listens beyond localhost). No API key is
+   needed. Headless alternative: set the `FASTIR_LLM_BASE_URL` env var and leave the
+   provider on Auto.
+5. **Verify.** The Settings status line should read `AI analysis ready — local /
+   <model>`, and `curl http://localhost:11434/v1/models` confirms the server is up.
+   If the analysis panel falls back to heuristic triage, the banner at the top of the
+   report shows the underlying error — a mistyped model tag or an unreachable server
+   are the usual causes.
+
+Set expectations by model size: small (7–13B) models correlate evidence shallowly,
+sometimes skip the hidden ATT&CK JSON block (the matrix view will simply be empty),
+and hedge less reliably than the prompt demands. Treat local-mode verdicts as a lead
+to verify, not a finding.
+
 ## Quick start
 
 From this `gui/` folder:

@@ -41,6 +41,7 @@ SETTINGS: dict = {
     "analysis_api_key": None,
     "analysis_base_url": None,   # OpenAI-compatible endpoint for "local"
     "analysis_model": None,      # override the provider's default model
+    "analysis_mask_pii": False,  # pseudonymize client identifiers before cloud egress
 }
 
 
@@ -67,6 +68,7 @@ class SettingsRequest(BaseModel):
     analysis_api_key: str | None = None
     analysis_base_url: str | None = None
     analysis_model: str | None = None
+    analysis_mask_pii: bool | None = None
 
 
 # --- meta / settings ---------------------------------------------------------
@@ -105,6 +107,8 @@ def update_settings(req: SettingsRequest):
         SETTINGS["analysis_base_url"] = req.analysis_base_url.strip() or None
     if req.analysis_model is not None:
         SETTINGS["analysis_model"] = req.analysis_model.strip() or None
+    if req.analysis_mask_pii is not None:
+        SETTINGS["analysis_mask_pii"] = bool(req.analysis_mask_pii)
     return {"status": current_status().to_dict(), "analysis": analysis.availability(SETTINGS)}
 
 

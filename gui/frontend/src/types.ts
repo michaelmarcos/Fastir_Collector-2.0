@@ -60,6 +60,8 @@ export interface AnalysisInfo {
   mode: string;
   provider: Provider;
   base_url: string | null;
+  mask_pii: boolean;
+  mask_active: boolean;
   provider_setting: string | null;
   base_url_setting: string | null;
   model_setting: string | null;

@@ -38,6 +38,7 @@ export function AnalysisPanel({
   const [assessment, setAssessment] = useState<AttackAssessment | null>(null);
   const [tab, setTab] = useState<"report" | "matrix">("report");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [maskedCount, setMaskedCount] = useState(0);
   const esRef = useRef<EventSource | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
@@ -46,6 +47,7 @@ export function AnalysisPanel({
     setMarkdown("");
     setAssessment(null);
     setErrorMsg(null);
+    setMaskedCount(0);
     setState("thinking");
     const es = new EventSource(api.analyzeStreamUrl(id));
     esRef.current = es;
@@ -55,7 +57,13 @@ export function AnalysisPanel({
       setState("streaming");
       setMarkdown((prev) => prev + (JSON.parse((e as MessageEvent).data) as string));
     });
-    es.addEventListener("done", () => {
+    es.addEventListener("done", (e) => {
+      try {
+        const d = JSON.parse((e as MessageEvent).data);
+        if (typeof d?.masked === "number") setMaskedCount(d.masked);
+      } catch {
+        /* ignore */
+      }
       setState("done");
       es.close();
     });
@@ -117,6 +125,11 @@ export function AnalysisPanel({
                 <p className="font-mono text-[11px] text-slate-500">{run.id}</p>
               </div>
               <div className="flex items-center gap-2">
+                {meta?.mask_active && (
+                  <span title="Client identifiers were pseudonymized before leaving the host">
+                    <Pill tone="ok">🛡 masked{maskedCount ? ` · ${maskedCount}` : ""}</Pill>
+                  </span>
+                )}
                 {meta && (
                   <Pill tone={meta.ai_ready ? "ok" : "warn"}>
                     <Dot tone={meta.ai_ready ? "ok" : "warn"} />

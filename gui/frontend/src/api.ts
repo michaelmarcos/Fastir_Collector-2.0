@@ -32,7 +32,8 @@ export const api = {
     analysis_api_key?: string | null,
     analysis_provider?: string | null,
     analysis_base_url?: string | null,
-    analysis_model?: string | null
+    analysis_model?: string | null,
+    analysis_mask_pii?: boolean | null
   ) =>
     fetch("/api/settings", {
       method: "POST",
@@ -44,6 +45,7 @@ export const api = {
         analysis_provider,
         analysis_base_url,
         analysis_model,
+        analysis_mask_pii,
       }),
     }).then((r) => j<{ status: CollectorStatus; analysis: AnalysisInfo }>(r)),
 

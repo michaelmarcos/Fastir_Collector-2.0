@@ -30,6 +30,8 @@ import json
 import os
 from pathlib import Path
 
+import masking
+
 MODEL = "claude-opus-4-8"  # anthropic default; kept as a module constant for compat
 PROVIDERS = ("anthropic", "openai", "local")
 DEFAULT_MODELS = {"anthropic": MODEL, "openai": "gpt-4o", "local": "llama3.1"}
@@ -207,10 +209,19 @@ def resolve_provider(settings: dict | None) -> dict:
 
 _MODE_BY_PROVIDER = {"anthropic": "claude", "openai": "openai", "local": "local"}
 
+# Providers whose traffic leaves the host, so masking is meaningful for them.
+_CLOUD_PROVIDERS = ("anthropic", "openai")
+
+
+def _should_mask(settings: dict | None, cfg: dict) -> bool:
+    """Mask only when the toggle is on AND the evidence is bound for a cloud API."""
+    return bool(settings and settings.get("analysis_mask_pii")) and cfg["provider"] in _CLOUD_PROVIDERS
+
 
 def availability(settings: dict | None = None) -> dict:
     cfg = resolve_provider(settings)
     gui_key = _setting(settings, "analysis_api_key")
+    mask_on = bool(settings and settings.get("analysis_mask_pii"))
     return {
         "sdk_installed": cfg["sdk_installed"],
         "has_key": bool(cfg["api_key"]),
@@ -219,6 +230,10 @@ def availability(settings: dict | None = None) -> dict:
         "mode": _MODE_BY_PROVIDER[cfg["provider"]] if cfg["ready"] else "heuristic",
         "provider": cfg["provider"],
         "base_url": cfg["base_url"],
+        # Masking: whether the toggle is set, and whether it will actually apply
+        # (only cloud providers have egress worth masking).
+        "mask_pii": mask_on,
+        "mask_active": _should_mask(settings, cfg),
         # Echo the explicit overrides (None = auto/default) so the settings UI
         # can distinguish a user choice from a resolved default.
         "provider_setting": _setting(settings, "analysis_provider"),
@@ -429,9 +444,12 @@ def explain_row(run, rel: str, header: list[str], row: list[str], settings: dict
 
     if avail["ai_ready"]:
         cfg = resolve_provider(settings)
+        masker = masking.Masker() if _should_mask(settings, cfg) else None
         try:
             user = (f"Artifact: {rel}\nWhat this artifact is: {desc}\n\n"
                     f"The selected row:\n{pairs}\n\nExplain this row for the responder.")
+            if masker is not None:
+                user = masker.mask(user)
             if cfg["provider"] == "anthropic":
                 import anthropic
                 client = anthropic.Anthropic(api_key=cfg["api_key"])
@@ -455,6 +473,8 @@ def explain_row(run, rel: str, header: list[str], row: list[str], settings: dict
                               {"role": "user", "content": user}],
                 )
                 text = (msg.choices[0].message.content or "").strip()
+            if masker is not None:
+                text = masker.unmask(text)
             return {"explanation": text, "mode": avail["mode"]}
         except Exception as exc:
             return {"explanation": f"{desc}\n\nSelected row:\n{pairs}\n\n(AI explanation unavailable: {exc})",
@@ -472,16 +492,31 @@ def iter_analysis_sse(run, settings: dict | None = None):
     yield f"event: meta\ndata: {json.dumps(avail)}\n\n"
     mode = avail["mode"]
     structured: dict | None = None
+    masked_count = 0
     try:
-        evidence = gather_evidence(run)
+        cfg = resolve_provider(settings)
+        evidence = gather_evidence(run)  # kept unmasked for the local heuristic path
+        # Mask a separate copy for the cloud; unmask the reply locally so the
+        # analyst reads real names while the API only ever saw placeholders.
+        masker = masking.Masker() if _should_mask(settings, cfg) else None
+        ai_evidence = masker.mask(evidence) if masker else evidence
         streamed = False
         if avail["ai_ready"]:
             try:
                 full = ""
-                for text in _stream_ai(evidence, resolve_provider(settings)):
+                unmasker = masker.unmask_stream() if masker else None
+                for text in _stream_ai(ai_evidence, cfg):
                     streamed = True
-                    full += text
-                    yield f"event: delta\ndata: {json.dumps(text)}\n\n"
+                    out = unmasker.feed(text) if unmasker else text
+                    full += out
+                    if out:
+                        yield f"event: delta\ndata: {json.dumps(out)}\n\n"
+                if unmasker:
+                    tail = unmasker.flush()
+                    full += tail
+                    if tail:
+                        yield f"event: delta\ndata: {json.dumps(tail)}\n\n"
+                masked_count = masker.count if masker else 0
                 structured = _extract_structured(full)
             except Exception as exc:
                 if streamed:
@@ -501,6 +536,6 @@ def iter_analysis_sse(run, settings: dict | None = None):
 
         if structured:
             yield f"event: structured\ndata: {json.dumps(structured)}\n\n"
-        yield f"event: done\ndata: {json.dumps({'mode': mode})}\n\n"
+        yield f"event: done\ndata: {json.dumps({'mode': mode, 'masked': masked_count})}\n\n"
     except Exception as exc:
         yield f"event: error\ndata: {json.dumps(str(exc))}\n\n"

@@ -198,6 +198,89 @@ def test_iter_analysis_sse_local_provider_streams(tmp_path, monkeypatch):
     assert "output_config" not in recorder
 
 
+def _fake_openai_echo_module(recorder):
+    """A fake openai whose streamed reply echoes back the user's placeholders,
+    so we can prove the pipeline masks on the way out and unmasks on the way in."""
+    class _Completions:
+        def create(self, **kwargs):
+            recorder.update(kwargs)
+            user = kwargs["messages"][-1]["content"]
+            # echo any [user_N]/[host_N] tokens the masker inserted, plus a JSON block
+            reply = ("## Verdict\nSeen in prompt: " + user.split("The selected row:")[-1].strip()
+                     + '\n<!--ATTACK_JSON {"verdict":"benign","confidence":"low","techniques":[]} -->')
+            delta = types.SimpleNamespace
+            if kwargs.get("stream"):
+                # split mid-placeholder to exercise the carry buffer
+                mid = reply.find("]") + 1 if "]" in reply else len(reply) // 2
+                return iter([delta(choices=[delta(delta=delta(content=reply[:mid - 1]))]),
+                             delta(choices=[delta(delta=delta(content=reply[mid - 1:]))])])
+            return delta(choices=[delta(message=delta(content=reply))])
+
+    class OpenAI:
+        def __init__(self, api_key=None, base_url=None):
+            recorder["client_base_url"] = base_url
+            self.chat = types.SimpleNamespace(completions=_Completions())
+
+    mod = types.ModuleType("openai")
+    mod.OpenAI = OpenAI
+    return mod
+
+
+def test_masking_applied_for_cloud_and_unmasked_in_report(tmp_path, monkeypatch):
+    _no_ai_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    recorder = {}
+    monkeypatch.setitem(sys.modules, "openai", _fake_openai_echo_module(recorder))
+
+    out = tmp_path / "out"
+    out.mkdir(parents=True)
+    (out / "powershell_history.csv").write_text(
+        "user,line,command\nanalyst,1,whoami\n", encoding="utf-8")
+    _write_indicators(out, [["high", "bam", r"Execution: C:\Users\analyst\evil.exe from 192.168.1.5", ""]])
+
+    settings = {"analysis_provider": "openai", "analysis_mask_pii": True}
+    chunks = list(analysis.iter_analysis_sse(FakeRun(out), settings=settings))
+    blob = "".join(chunks)
+
+    # the evidence (user message) the SDK received must be masked; the system
+    # prompt legitimately contains the word "analyst" so inspect only the user turn
+    sent = recorder["messages"][-1]["content"]
+    assert "analyst" not in sent and "192.168.1.5" not in sent
+    assert "[user_" in sent and "[ip_" in sent
+    # the report streamed back to the analyst is un-masked (real names restored)
+    assert "analyst" in blob
+    assert "[user_" not in blob
+    # done event reports how many identifiers were hidden
+    assert '"masked":' in blob and '"masked": 0' not in blob
+
+
+def test_masking_skipped_for_local_provider(tmp_path, monkeypatch):
+    _no_ai_env(monkeypatch)
+    monkeypatch.setenv("FASTIR_LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    recorder = {}
+    monkeypatch.setitem(sys.modules, "openai", _fake_openai_echo_module(recorder))
+
+    out = tmp_path / "out"
+    out.mkdir(parents=True)
+    _write_indicators(out, [["high", "bam", r"Execution: C:\Users\analyst\evil.exe", ""]])
+
+    # masking toggle on, but local provider has no egress -> not masked
+    settings = {"analysis_mask_pii": True}
+    list(analysis.iter_analysis_sse(FakeRun(out), settings=settings))
+    sent = recorder["messages"][-1]["content"]
+    assert "analyst" in sent          # sent verbatim to the local model
+    assert "[user_" not in sent
+
+
+def test_availability_reports_mask_state(monkeypatch):
+    _no_ai_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    a = analysis.availability({"analysis_provider": "openai", "analysis_mask_pii": True})
+    assert a["mask_pii"] is True and a["mask_active"] is True
+    b = analysis.availability({"analysis_provider": "local", "analysis_mask_pii": True})
+    assert b["mask_pii"] is True and b["mask_active"] is False   # local = no egress
+
+
 def test_explain_row_openai_path(tmp_path, monkeypatch):
     _no_ai_env(monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")

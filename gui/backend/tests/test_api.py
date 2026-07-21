@@ -157,3 +157,20 @@ def test_settings_provider_roundtrip(client):
 def test_settings_rejects_unknown_provider(client):
     r = client.post("/api/settings", json={"analysis_provider": "bard"})
     assert r.status_code == 400
+
+
+def test_settings_mask_pii_roundtrip(client):
+    r = client.post("/api/settings", json={"analysis_provider": "openai", "analysis_mask_pii": True})
+    assert r.status_code == 200
+    a = r.json()["analysis"]
+    assert a["mask_pii"] is True
+    assert a["mask_active"] is True          # openai is a cloud provider
+
+    # omitting the field keeps it; local provider -> mask_active false
+    r2 = client.post("/api/settings", json={"analysis_provider": "local"})
+    a2 = r2.json()["analysis"]
+    assert a2["mask_pii"] is True
+    assert a2["mask_active"] is False
+
+    r3 = client.post("/api/settings", json={"analysis_mask_pii": False, "analysis_provider": "auto"})
+    assert r3.json()["analysis"]["mask_pii"] is False

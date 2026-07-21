@@ -122,6 +122,28 @@ the feature still works offline. The prompt instructs the model to produce
 **hypotheses, not conclusions**, and tie every claim to evidence; detected API keys
 are redacted before they ever leave the host.
 
+### Masking client identifiers before cloud AI
+
+When a cloud provider is selected, an **opt-in** masking layer can pseudonymize
+client-identifying data before the evidence digest leaves the host, then reverse
+it locally so the analyst still reads real names. Enable it in ⚙ Settings →
+*Mask client identifiers before cloud AI* (off by default).
+
+- **Masked**: usernames (`C:\Users\<name>\…`, `DOMAIN\user`, the `user` column),
+  hostnames, internal/RFC1918 IPs, emails, real-account SIDs (`S-1-5-21-…`), and
+  stray secrets (API keys). Each becomes a stable token — `[user_1]`, `[host_2]`,
+  `[ip_1]` — so the model can still correlate an identifier across artifacts.
+- **Left visible**: public IPs and external domains — they are usually the IOCs
+  (C2, download hosts), and masking them would gut the analysis. Well-known OS
+  principals (`NT AUTHORITY\SYSTEM`, `BUILTIN\…`) and machine SIDs pass through.
+- **Not applied to local LLMs** — there's no egress to protect, so masking is
+  skipped even if the toggle is on.
+
+The Analysis panel shows a `🛡 masked · N` chip when it was active. This reduces
+exposure but is **not a guarantee**: free-text fields (Recall OCR, timeline text)
+can embed arbitrary PII no pattern will catch. For a hard confidentiality
+requirement, use a local LLM or the heuristic fallback.
+
 ### Using a local LLM (zero egress)
 
 For engagements where evidence must never reach a third-party API, run the model

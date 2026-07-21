@@ -25,6 +25,7 @@ export function SettingsModal({
   const [apiKey, setApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState(analysis.base_url_setting ?? "");
   const [model, setModel] = useState(analysis.model_setting ?? "");
+  const [maskPii, setMaskPii] = useState(analysis.mask_pii);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -39,7 +40,8 @@ export function SettingsModal({
         apiKey.trim() || null,
         provider,
         baseUrl.trim(),
-        model.trim()
+        model.trim(),
+        maskPii
       );
       onUpdated(res.status);
       onAnalysisUpdated(res.analysis);
@@ -190,6 +192,27 @@ export function SettingsModal({
                     : `${analysis.provider === "anthropic" ? "anthropic" : "openai"} SDK not installed`}
                   . Env vars also work: ANTHROPIC_API_KEY, OPENAI_API_KEY, FASTIR_LLM_BASE_URL.
                 </p>
+
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-ink-600/70 bg-ink-900/40 p-3">
+                  <input
+                    type="checkbox"
+                    checked={maskPii}
+                    onChange={(e) => setMaskPii(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 accent-acid"
+                  />
+                  <span className="text-[12px] leading-relaxed text-slate-400">
+                    <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-slate-300">
+                      Mask client identifiers before cloud AI
+                    </span>
+                    <br />
+                    Pseudonymizes usernames, hostnames, internal IPs, emails, SIDs and stray secrets
+                    (e.g. <code className="text-slate-500">C:\Users\[user_1]</code>) so a cloud provider
+                    never sees them; the report is un-masked locally. External IPs and domains stay
+                    visible as IOCs. {provider === "local" ? (
+                      <span className="text-amber">Not applied to local LLMs — no data leaves the host.</span>
+                    ) : null}
+                  </span>
+                </label>
               </div>
 
               {err && <p className="font-mono text-[11px] text-danger">{err}</p>}
